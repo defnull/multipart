@@ -388,6 +388,10 @@ _BODY = object()
 _COMPLETE = object()
 
 
+class _TaggedBytes(bytes):
+    """A `bytes` subclass with extra meaning or metadata attached to it."""
+
+
 class PushMultipartParser:
     """An incremental non-blocking parser for multipart/form-data.
 
@@ -453,7 +457,7 @@ class PushMultipartParser:
 
         self._segment: Optional["MultipartSegment"] = None
         self._segment_count = 0
-        self._segment_headerlist: List[Tuple[str, str]] = []
+        self._segment_headerlines: List[bytes] = []
         self._segment_limit = -1
 
         #: True if the parser was closed, either successfully by reaching the
@@ -586,7 +590,9 @@ class PushMultipartParser:
                         offset = nl + 2
                         continue
                     elif nl == offset:  # Empty header line -> End of header section
-                        self._segment = self._create_segment(self._segment_headerlist)
+                        self._segment = self._create_segment(
+                            self._collect_segment_headers()
+                        )
                         yield self._segment
                         self._state = _BODY
                         offset += 2
@@ -772,58 +778,69 @@ class PushMultipartParser:
             raise ParserLimitReached("Maximum segment count exceeded")
 
         self._segment = None
-        self._segment_headerlist = []
+        self._segment_headerlines = []
         self._segment_limit = -1
 
     def _on_segment_headerline(self, line: bytes):
-        """Parse a raw segment header line, which may be a continuation of a
-        previous line in non-strict mode."""
+        """Collect raw header lines and enforce limits. Merge multi-line header in
+        non-strict mode only."""
         assert line and self._segment is None
 
         # Handle header continuation (headers split into multiple lines)
         if line[0] in b" \t":  # Multi-line header value
-            if not self._segment_headerlist or self.strict:
+            if self.strict:
                 raise StrictParserError("Unexpected segment header continuation")
-            if line.isspace():
-                raise StrictParserError("Empty segment header continuation")
-            prev = ": ".join(self._segment_headerlist.pop())
-            line = prev.encode(self.header_charset) + b" " + line[1:]
+            if not self._segment_headerlines:
+                raise ParserError("Unexpected segment header continuation")
+            last = self._segment_headerlines.pop()
+            if isinstance(last, _TaggedBytes):
+                raise ParserLimitReached("Too many segment header continuations")
+            line = _TaggedBytes(last + b" " + line[1:])
 
         # Enforce header limits
         if len(line) > self.max_header_size:
             raise ParserLimitReached("Maximum segment header length exceeded")
-        if len(self._segment_headerlist) >= self.max_header_count:
+        if len(self._segment_headerlines) >= self.max_header_count:
             raise ParserLimitReached("Maximum segment header count exceeded")
 
-        # Decode headerline into normalized (name, value) pairs
-        try:
-            name, col, value = line.decode(self.header_charset).partition(":")
-        except UnicodeDecodeError as err:
-            raise ParserError("Segment header failed to decode", err)
-        if not col:
-            raise ParserError("Malformed segment header")
-        if name not in _KNOWN_HEADERS:
-            name = name.strip().title()
-            if name not in _KNOWN_HEADERS and not _re_hname.fullmatch(name):
-                raise ParserError("Invalid segment header name")
-        value = value.lstrip(" \t")
+        self._segment_headerlines.append(line)
 
-        if name == "Content-Length":
-            if self._segment_limit >= 0:
-                raise ParserError("Multiple segment Content-Length headers")
+    def _collect_segment_headers(self):
+        """Parse and decode all collected header lines into a (name, value) list."""
+        parsed = []
+
+        for line in self._segment_headerlines:
+            # Decode headerline into normalized (name, value) pairs
             try:
-                content_length = int(value)
-                if content_length < 0 or str(content_length) != value:
-                    raise ValueError("Not an unsigned ASCII decimal")
-            except ValueError:
-                raise ParserError("Invalid segment Content-Length header value")
-            if content_length > self.max_segment_size:
-                raise ParserLimitReached(
-                    "Segment Content-Length larger than maximum segment size"
-                )
-            self._segment_limit = content_length
+                name, col, value = line.decode(self.header_charset).partition(":")
+            except UnicodeDecodeError as err:
+                raise ParserError("Segment header failed to decode", err)
+            if not col:
+                raise ParserError("Malformed segment header")
+            if name not in _KNOWN_HEADERS:
+                name = name.strip().title()
+                if name not in _KNOWN_HEADERS and not _re_hname.fullmatch(name):
+                    raise ParserError("Invalid segment header name")
+            value = value.lstrip(" \t")
+            parsed.append((name, value))
 
-        self._segment_headerlist.append((name, value))
+            # Set segment read limit from Content-Length segment header
+            if name == "Content-Length":
+                if self._segment_limit >= 0:
+                    raise ParserError("Multiple segment Content-Length headers")
+                try:
+                    content_length = int(value)
+                    if content_length < 0 or str(content_length) != value:
+                        raise ValueError("Not an unsigned ASCII decimal")
+                except ValueError:
+                    raise ParserError("Invalid segment Content-Length header value")
+                if content_length > self.max_segment_size:
+                    raise ParserLimitReached(
+                        "Segment Content-Length larger than maximum segment size"
+                    )
+                self._segment_limit = content_length
+
+        return parsed
 
     def _create_segment(self, headerlist: List[Tuple[str, str]]) -> "MultipartSegment":
         """Create and return a :class:`MultipartSegment` from a list of headers.
