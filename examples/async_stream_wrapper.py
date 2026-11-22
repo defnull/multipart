@@ -33,7 +33,7 @@ class AsyncMultipartStreamWrapper:
         parser: PushMultipartParser,
         read: t_AsyncReader,
         chunk_size=1024 * 64,
-        text_charset="utf8",
+        text_charset="utf-8",
     ):
         """Create a new async parser wrapper.
 
