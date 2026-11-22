@@ -293,19 +293,17 @@ class TestPushParser(PushTestBase):
         with self.assertParseError("Maximum segment header length exceeded"):
             self.parse(b"\tmoooooooooooooooooooooooooore value\r\n")
 
-    def test_header_continuation_empty(self):
-        self.reset(max_header_size=64)
+    def test_header_continuation_limit(self):
+        """Even in non-strict mode only allow one continuation per
+        segment header."""
         self.parse(b"--boundary\r\n")
-        self.parse(b"Content-Disposition: form-data; name=foo\r\n")
-        with self.assertRaises(multipart.StrictParserError):
-            self.parse(b" \r\n")
-
-    def test_header_continuation_unicode_whitespace_only(self):
-        self.reset(max_header_size=64)
-        self.parse(b"--boundary\r\n")
-        self.parse(b"Content-Disposition: form-data; name=foo\r\n")
-        with self.assertRaises(multipart.StrictParserError):
-            self.parse(b"  \r\n")
+        self.parse(b"Content-Disposition: form-data;\r\n")
+        self.parse(b'\tname="foo"\r\n')
+        with self.assertRaisesRegex(
+            multipart.ParserLimitReached,
+            "Too many segment header continuations",
+        ):
+            self.parse(b" value\r\n")
 
     def test_header_continuation_long_whitespace_padded(self):
         self.reset(max_header_size=64)
@@ -793,12 +791,12 @@ class TestPushParser(PushTestBase):
 
     def test_error_property(self):
         with self.assertRaises(multipart.MultipartError):
-            self.parse("--boundary\r\njunk\r\n--boundary--")
+            self.parse("--boundary\r\njunk\r\n\r\n--boundary--")
         self.assertIsInstance(self.parser.error, multipart.ParserError)
 
     def test_error_twice(self):
         with self.assertRaises(multipart.ParserError):
-            self.parse("--boundary\r\njunk\r\n--boundary--")
+            self.parse("--boundary\r\njunk\r\n\r\n--boundary--")
         first_error = self.parser.error
         self.assertIsInstance(first_error, multipart.ParserError)
         # The first error should stick
