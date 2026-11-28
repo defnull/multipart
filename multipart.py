@@ -30,6 +30,7 @@ __all__ = [
 
 
 import re
+import codecs
 from io import BufferedRandom, BytesIO
 from typing import (
     Generator,
@@ -169,7 +170,7 @@ class MultiDict(DictMixin):
                 yield key, value
 
 
-def to_bytes(data, enc="utf8"):
+def to_bytes(data, enc="utf-8"):
     if isinstance(data, str):
         data = data.encode(enc)
 
@@ -309,6 +310,48 @@ def parse_options_header(header, options=None, unquote=header_unquote):
 
 # Constants used by the parser
 _HEADER_EXPECTED = frozenset(["Content-Disposition", "Content-Type", "Content-Length"])
+
+# fmt: off
+#: Known-good header charsets and some common aliases mapped to their actual name
+_KNOWN_CHARSETS = {
+    alias: codecs.lookup(alias).name
+    for alias in (
+        "utf-8", "utf8",
+        "ascii", "us-ascii",
+        "iso8859-1", "iso-8859-1", "latin1", "latin-1",
+    )
+}
+
+#: Python specific charsets that should never be used by valid clients.
+_BAD_CHARSETS = {
+    "unicode-escape", "punycode", "rot-13", "raw-unicode-escape", "hex",
+    "bz2", "palmos", "undefined", "zlib", "base64", "idna", "quopri",
+    "uu", "mbcs", "oem"
+}
+# fmt: on
+
+
+def _safe_charset(charset: str, strict: bool):
+    """Return the actual name of a given charset or common alias while
+    rejecting problematic or unknown charsets. In strict mode, only a
+    small set of known charsets is allowed and any other charset raises
+    an exception. In non-strict mode, uncommon charsets are also allowed.
+    Unknown or known bad charsets always raise an exception."""
+    if charset == "utf-8":
+        return "utf-8"
+    if good := _KNOWN_CHARSETS.get(charset.lower()):
+        return good
+    if strict:
+        raise StrictParserError(f"Invalid or unknown charset: {charset!r}")
+    try:
+        info = codecs.lookup(charset)
+        if info.name not in _BAD_CHARSETS:
+            return info.name
+    except LookupError:
+        pass
+    raise ParserError(f"Invalid or unknown charset: {charset!r}")
+
+
 # Parser states as constants
 _PREAMBLE = "PREAMBLE"
 _HEADER = "HEADER"
@@ -343,7 +386,7 @@ class PushMultipartParser:
         max_header_count=8,  # RFC 7578 allows just 3
         max_segment_size=inf,  # unlimited
         max_segment_count=inf,  # unlimited
-        header_charset="utf8",
+        header_charset="utf-8",
         strict=False,
     ):
         """Create a new parser instance.
@@ -359,7 +402,7 @@ class PushMultipartParser:
         """
         self.boundary = to_bytes(boundary)
         self.content_length = content_length
-        self.header_charset = header_charset
+        self.header_charset = _safe_charset(header_charset or "utf-8", strict)
         self.max_header_size = max_header_size
         self.max_header_count = max_header_count
         self.max_segment_size = max_segment_size
@@ -708,8 +751,10 @@ class MultipartSegment:
         if line[0] in b" \t":  # Multi-line header value
             if not self.headerlist or parser.strict:
                 raise StrictParserError("Unexpected segment header continuation")
+            if line.isspace():
+                raise ParserError("Empty segment header continuation")
             prev = ": ".join(self.headerlist.pop())
-            line = prev.encode(parser.header_charset) + b" " + line.strip()
+            line = prev.encode(parser.header_charset) + b" " + line[1:]
 
         if len(line) > parser.max_header_size:
             raise ParserLimitReached("Maximum segment header length exceeded")
@@ -802,7 +847,7 @@ class MultipartParser:
         stream,
         boundary,
         content_length=-1,
-        charset="utf8",
+        charset="utf-8",
         strict=False,
         buffer_size=1024 * 64,
         header_limit=8,
@@ -944,7 +989,7 @@ class MultipartPart:
         segment: "MultipartSegment",
         buffer_size=2**16,
         memfile_limit=2**18,
-        charset="utf8",
+        charset="utf-8",
     ):
         """Private constructor, used by :class:`MultipartParser`"""
 
@@ -1015,7 +1060,7 @@ class MultipartPart:
         Warning, this may consume a lot of memory, check :attr:`size` first.
         """
 
-        return self.raw.decode(self.charset)
+        return self.raw.decode(_safe_charset(self.charset, strict=False))
 
     @property
     def raw(self):
@@ -1076,7 +1121,7 @@ def is_form_request(environ):
 
 
 def parse_form_data(
-    environ, charset="utf8", strict=False, ignore_errors=None, **kwargs
+    environ, charset="utf-8", strict=False, ignore_errors=None, **kwargs
 ):
     """Parses both types of form data (multipart and url-encoded) from a WSGI
     environment and returns two :class:`MultiDict` instances, one for text form
@@ -1155,6 +1200,7 @@ def parse_form_data(
                 if len(data) > mem_limit:
                     raise ParserLimitReached("Memory limit exceeded")
 
+            charset = _safe_charset(charset, strict)
             data = data.decode(charset)
             data = parse_qs(data, keep_blank_values=True, encoding=charset)
 
