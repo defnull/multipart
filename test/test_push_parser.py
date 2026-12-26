@@ -455,6 +455,24 @@ class TestPushParser(PushTestBase):
         self.parse(b"x" * 10)
         self.parse(b"\r\n--boundary--")
 
+    def test_segment_header_trailing_whitespace(self):
+        self.parse(b"--boundary\r\n")
+        self.parse(b"Content-Disposition: form-data; name=foo \t\r\n")
+        self.parse(b"Content-Length: 10 \r\n")
+        self.parse(b"X-Foo: bar\t \r\n")
+        segment = self.parse(b"\r\n")[0]
+        self.parse(b"x" * 10)
+        self.parse(b"\r\n--boundary--")
+        self.assertEqual(
+            [
+                ("Content-Disposition", "form-data; name=foo"),
+                ("Content-Length", "10"),
+                ("X-Foo", "bar"),
+            ],
+            segment.headerlist,
+        )
+        self.assertEqual(segment.size, 10)
+
     def test_segment_clen_exceeded(self):
         self.parse(b"--boundary\r\n")
         self.parse(b"Content-Disposition: form-data; name=foo\r\n")

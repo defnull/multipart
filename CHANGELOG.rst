@@ -15,6 +15,8 @@ Release 2.1 (Not released yet)
 ==============================
 
 * Added: :meth:`PushMultipartParser.parse_async_iterable` helper method.
+* fix: Strip trailing whitespace from segment header values again. Since 2.0.1
+  a ``Content-Length`` segment header with trailing whitespace was rejected.
 
 
 Release 2.0
