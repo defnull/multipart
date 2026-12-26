@@ -821,7 +821,7 @@ class PushMultipartParser:
                 name = name.strip().title()
                 if name not in _KNOWN_HEADERS and not _re_hname.fullmatch(name):
                     raise ParserError("Invalid segment header name")
-            value = value.lstrip(" \t")
+            value = value.strip(" \t")
             parsed.append((name, value))
 
             # Set segment read limit from Content-Length segment header
